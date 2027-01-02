@@ -99,7 +99,7 @@ layout(set = 0, binding = 30, std430) buffer ZoneHeld { uint held[8], held_at[];
 #endif
 #if defined(ZONE_CUT) || defined(ZONE_CELLS) || defined(ZONE_PLACES)
 // (and how many middles, of balls and of cubes, and places of the near cubes with an edge)
-layout(set = 0, binding = 17, std430) buffer ZoneCount { uint cells[2], listed[4], most_stretches, most_cells, middles_n[4], most_places; };
+layout(set = 0, binding = 17, std430) buffer ZoneCount { uint cells[2], listed[4], most_stretches, most_cells, middles_n[4]; };
 #endif
 
 #include_zone
@@ -180,6 +180,9 @@ vec2 zone_stretch_chi(uint v, uint code, vec2 part) {
 	vec2 whole = zone_span_chi(v, ZONE_BIN(code));
 	return mix(whole.xx, whole.yy, 0.5 + 0.5 * part);
 }
+// Whether the places of a stretch of a body by the eyes show all of it (ZONE_PLACES says the first of these, and the second of one that had no room for a place)
+#define BY_PLACES(n) (zn.at[2u * (n) + 1u].x == ~0u && zn.at[2u * (n) + 1u].y != ~0u)
+const uint MOST_STRIPS = 64u, MOST_POWER = 6u;        // of turns asked one by one, and the power of two of the places round of each
 const float ZONE_MANY = 1024.0;          // no span lists more at once of anything: what a loop there goes by is a turn or a length, and one that is not finite would keep the GPU at it for ever. (The most there is
                                          // is some 490 parts, along a fillet of 3 cm in a throat of 3 m, by which a ray winds; in the game's own throats some 70. ref/test_bodies.py fails from half of this on)
 const float ZONE_LONGER = 1.2;           // so much longer than what is within reach is the way that one of those is asked along
@@ -325,6 +328,12 @@ bool zone_hides(uint v, vec2 square) {
 	int b0 = int(zone_place_at(max(chi - rad, 0.0), parts, places)), b1 = min(int(zone_place_at(min(chi + rad, GEO_PI), parts, places)), ZONE_BINS - 1);
 	int r0 = int(floor((round_ - turn) / PER_WALL)), r1 = min(int(floor((round_ + turn) / PER_WALL)), r0 + WALL_ROUND - 1);
 	float open_ = v == 0u ? fovp.open.x : fovp.open.y;
+	if (fovp.open.w > 0.5) {
+		// The field lines are on the surface n_x = 0. A ray in its plane, by e and t, comes to that turned by atan(-e_x / t_x), and as far on as the throat's narrowest circle is for that turn at the least. How soon that is for the soonest of the
+		// square's planes: t_x is the largest way from e_x's side next to the one right across to the surface (docs/geometry.md, «Середины»)
+		float off = length(en.yz), to = geo_atan2(dot(vec3(1.0, 0.0, 0.0), cross(en, f1)), f1.x) + (en.x > 0.0 ? GEO_PI : 0.0), past = max(abs(round_ - to - 2.0 * GEO_PI * floor((round_ - to) / (2.0 * GEO_PI) + 0.5)) - turn, 0.0);
+		open_ = min(open_, 0.99 * g_prof2.z * geo_atan2(abs(en.x), off * geo_sincos(min(past, GEO_PI)).y));
+	}
 	LOOP for (int b = b0, side; b <= b1; b++) LOOP for (int r = r0; r <= r1; r++) {
 		if (r == r0) side = zone_core_of(v, uint(b)).w;
 		uint first = ((v * uint(ZONE_BINS) + uint(b)) * uint(WALL_ROUND) + uint(r & WALL_ROUND - 1)) * uint(WALL_ACROSS);
@@ -442,6 +451,7 @@ void main() {
 	// between what turns each of the three rays is in reach by the profile, and how many of the six ends are past it to one side
 	vec3 from = vec3(0.0), to = vec3(0.0);
 	float past = 0.0, tilt = 0.0, along = 0.0, bends = 0.0, goes_on = 0.0;
+	bool short_of = false;
 	vec3 winding = vec3(0.0), at_l = vec3(0.0);
 	LOOP for (uint j = 0u; j < 3u; j++) {
 		ZonePath z = zone_ray_get(v, bin, j);
@@ -452,6 +462,7 @@ void main() {
 		vec3 ray = vec3(j == 0u, j == 1u, j == 2u);
 		from += ray * min(a.x, b.x);
 		to += ray * max(a.x, b.x);
+		short_of = short_of || !z.passes && z.g.b > c - q.reach;
 		past += a.y + b.y;
 		tilt = max(tilt, 1.0 / sqrt(g_prof.x * g_prof.x * z.cyl.x * z.cyl.x + 1.0));
 		// (how much it bends a metre, at the most: along a fillet's circle by one over its radius, and round the throat by the sine of what it is off that, b / r, squared, over r)
@@ -465,7 +476,10 @@ void main() {
 	if (abs(past) > 5.5) return;
 	// The ways come by where they have turned by the body's angle off the eye's direction, or by a whole turn less that, and by whole turns more
 	const float each = 2.0 * GEO_PI;
-	float turns = max(abs(from.z - from.x), abs(to.z - to.x)), near = wide + 0.1, reach = near + 0.01 * min(turns, 30.0);
+	// Between the span's three rays that is by a parabola. How far a ray turns as it goes round the throat is as the logarithm or the root of how far off the one that winds for ever it is, and of that a parabola leaves out no more than a three hundredth of
+	// what the span's rays differ by. But a ray that turns back short of where the body is has no such turn, and from the first that comes so far on that is as the root of how far past that one it is: of what begins like that a parabola may
+	// leave out all they differ by (docs/geometry.md, «Запас поворота»)
+	float turns = max(abs(from.z - from.x), abs(to.z - to.x)), near = wide + 2e-3 + (short_of ? turns : 0.0), reach = near + 0.01 * min(turns, 30.0);
 	vec2 ends = vec2(min(min(from.x, from.y), from.z), max(max(to.x, to.y), to.z));
 	// A cubic through a way that turns by h radians to each side round a circle of radius r is r h^4 / 192 off it: that may be a sixth of a pixel as far off as the
 	// body is from the eye, and no more than at arm's length. A way that bends more next to the body goes in parts, each of as many metres.
@@ -481,8 +495,9 @@ void main() {
 	bool through = (k == 1 || k == 3) && !spin && q.reach * bends >= 1.0;
 	float all_ = k == 4 ? 0.0 : through ? ZONE_LONGER * goes_on * bends : min(2.0 * half_, 0.5 * GEO_PI * g_prof.y + (c + q.reach) * max(max(to.x - from.x, to.y - from.y), to.z - from.z)) * bends;
 	uint bent = uint(clamp(ceil(0.5 * each_ * all_), 1.0, ZONE_MANY));
-	// (of a body next to the eye the first way to it is one stretch for all spans next to the ray that winds for ever: zone_core)
-	bool has_core = core.w >= 0 && k == zone_ray_get(v, uint(core.z), 1u).first && zone_has_core(q, zone_size(i), EYE_FROM(v, q.C), k == 2, theta, near);
+	// (of a body next to the eye the first way to it is one stretch for all spans next to the ray that winds for ever: zone_core. So is one some way round from the eye's direction, a tenth of a radian: that decides the cost alone, by spans the
+	// picture is the same: test_bodies.py's SAME has it from nought and from a radian on)
+	bool has_core = core.w >= 0 && k == zone_ray_get(v, uint(core.z), 1u).first && zone_has_core(q, zone_size(i), EYE_FROM(v, q.C), k == 2, theta, wide + 0.1);
 	LOOP for (int s = 0; s < 2; s++) {
 		if (!(s == 0 ? shown.x : shown.y)) continue;
 		bool other = s == 1;
@@ -555,7 +570,11 @@ void main() {
 			// Which of the span's rays have turned like that there, in parts by no more than a radian or so
 			vec2 xs = zone_places_of(turn + less, turn + over, from, to);
 			if (xs.x >= xs.y || has_core && abs(turn - first) < 1.0) continue;
-			float parts = clamp(ceil(4.0 * (xs.y - xs.x) * turns / 1.2), 1.0, 64.0);
+			// And how far on the place next to the body is goes as the square of how far round that is off it, theta = tau x + kappa x^2: a parabola leaves out of c theta^2 its third power and its fourth, by half a part no more than these two terms.
+			// Of a ball some hundred metres on that was centimetres, more than the known way begins before it (zone_window's twentieth of the reach): it was shown from there, as where two pieces meet
+			float h = 0.5 * (xs.y - xs.x), kappa = abs(0.5 * (from.x + from.z) - from.y), tau = h * (0.5 * abs(from.z - from.x) + 2.0 * kappa);
+			kappa *= h * h;
+			float parts = clamp(ceil(max(4.0 * (xs.y - xs.x) * turns / 1.2, exp2(log2(c * kappa * (0.77 * tau + 0.25 * kappa) / (0.05 * q.reach) + 1e-9) / 3.0))), 1.0, 64.0);
 			LOOP for (float m = 0.0; m < parts; m++) zone_list(zone_stretch_code(i, k, v, bin, other, false), vec3(mix(xs.x, xs.y, m / parts), mix(xs.x, xs.y, (m + 1.0) / parts), turn), vec3(0.0), bent, by_eye);
 		}
 	}
@@ -705,7 +724,7 @@ void main() {
 	if (j == 1u) {
 		ways[uint(ZONE_WAYS_ROWS) * n + 15u] = a3;
 		// (the middle of its rays and half of how far apart they are, and where that is among the span's columns of walls. Worked out by each of the four passes that take it, it was a tenth of their programs)
-		vec2 whole_span = zone_span_chi(v, bin), chi = spins ? whole_span : zone_stretch_chi(v, code, of.xy), among = (code & ZONE_CORE) != 0u ? vec2(0.5) : vec2(0.5 * (chi.x + chi.y) - whole_span.x, 0.5 * (chi.y - chi.x)) / max(whole_span.y - whole_span.x, 1e-20);
+		vec2 whole_span = zone_span_chi(v, bin), chi = spins ? whole_span : zone_stretch_chi(v, code, of.xy), among = (code & ZONE_CORE) != 0u ? vec2(0.5) : vec2(0.5 * (chi.x + chi.y) - whole_span.x, 0.5 * (chi.y - chi.x)) / max(whole_span.y - whole_span.x, GEO_TINY20);
 		ways[uint(ZONE_WAYS_ROWS) * n + 16u] = vec4(0.5 * (chi.x + chi.y), 0.5 * (chi.y - chi.x), among * float(WALL_ACROSS));
 	}
 	ways[at + 2u] = vec4(a2.xyz, (code >> 8 & 1u) != 0u ? -beside.y : beside.y);
@@ -794,6 +813,8 @@ vec3 to_en, to_t, to_u, to_w;
 vec4 en4, t4, u4, w4, to_eye;
 float round_at, soonest, latest_;       // where round the eye's direction its middle is, in places of uint(WALL_ROUND); the metres on that any ray may come to the body at, and by which all have gone by
 vec2 of_span;                           // a ray's part of the span, of WALL_ACROSS: x + y times its place in the stretch
+// Between which columns of the span's walls two of a stretch's rays are. No stretch is out of its span, whatever a GPU wrote for of_span: from a number like 1e25 on, a loop by one column more never came anywhere (godot/tests/zone_black_test.gd)
+vec2 columns_of(vec2 x) { return clamp(of_span.x + of_span.y * x, vec2(0.0), vec2(float(WALL_ACROSS))); }
 uint wall_at;
 #define ROW(k) ways[uint(ZONE_WAYS_ROWS) * n + (k)]
 #ifndef ZONE_PLACES
@@ -857,7 +878,7 @@ bool stretch_get(uint n) {
 	vec2 from_to = vec2(ceil(low - strip - 0.03 * vary / max(turns, 1e-9)), floor(high + strip + 0.03 * vary / max(turns, 1e-9)));
 	if (others && turns > 0.0 && !spins && fovp.pic.w != CELLS && !inside && from_to.y - from_to.x < 63.0 && ((code & ZONE_LATER) != 0u && from_to.y - from_to.x < 16.5 || gap * 2.0 * q.round_ * geo_sincos(middle).x > ZONE_CELL_PX * FOV_PIXEL * FOV_PIXEL)) {
 		first_turn = from_to.x;
-		strips = uint(clamp(from_to.y - from_to.x + 1.0, 1.0, 64.0));
+		strips = uint(clamp(from_to.y - from_to.x + 1.0, 1.0, float(MOST_STRIPS)));
 		others = false;
 	}
 	// (half floats have no more than 65504, and past 15 km a body is not to be seen)
@@ -1127,11 +1148,14 @@ void near_ray(Edge e, vec2 at) {
 }
 // A place more for a list (0: the balls' middles, 1: the cubes', 2: the cubes' edges, 3: the balls'): a stretch and which of its turns, where the place begins round and the face. It is drawn in so many parts round: what the space bends a ray by
 // is taken on a straight line between the corners, and the edges of a place at the eye are off by that. many: how many of those, from place on
-void middle_add(uint list, uint n, float place, float face, uint parts, uint many) {
+bool middle_add(uint list, uint n, float place, float face, uint parts, uint many) {
 	uint at = atomicAdd(middles_n[list], many);
-	atomicMax(most_places, at + many);
 	uint from = (at + uint(ZONE_QUADS) - 1u) / uint(ZONE_QUADS), more_ = (at + many + uint(ZONE_QUADS) - 1u) / uint(ZONE_QUADS) - from;
-	if (at + many > uint(MIDDLE_ROOM)) return;
+	if (at + many > uint(MIDDLE_ROOM)) {
+		// (one that has no room is none: then the stretch is drawn by its cells too, as that of any other body, and they have eight times as much)
+		zn.at[2u * n + 1u].y = ~0u;
+		return false;
+	}
 	if (more_ > 0u) {
 		if (list == 0u) atomicAdd(balls_middles_cmd[1], more_);
 		else if (list == 1u) atomicAdd(cubes_middles_cmd[1], more_);
@@ -1140,6 +1164,7 @@ void middle_add(uint list, uint n, float place, float face, uint parts, uint man
 	}
 	for (uint m = 0u; m < many; m++) imageStore(middles_img, ivec2((at + m) % uint(CELL_ROW), (at + m) / uint(CELL_ROW) + list * uint(MIDDLE_ROOM / CELL_ROW)),
 			vec4(float(n + (winds ? uint(WAY_ROOM) : 0u)), mod(place, float(WALL_ROUND)) + float(m) / float(parts), face + 8.0 * float(parts), fovp.room.w));
+	return true;
 }
 // Is any of the place that begins at s_ in the picture, and not behind a body that is nearer than this can be? strip: between which of the span's columns
 bool place_open(float s_, vec2 strip) {
@@ -1239,21 +1264,21 @@ void main() {
 #endif
 	if (fovp.pic.w == CELLS || place >= min(held[4u * kind + 3u], uint(fovp.room.z))) return;
 	uint n = held_at[kind * uint(fovp.room.z) + place];
-	if (!near_get(n)) return;
+	if (n >= min(zn.list[3], uint(fovp.room.z)) || !near_get(n)) return;
 	vec2 sc = geo_sincos(middle);
 	// (a straight edge round a place goes past its ring by so much of half the span: the outer one)
 	float outer = 0.125 * PER_WALL * PER_WALL * sc.x * sc.y / half_, size = zone_size(body_), far = q.round_ / PER_WALL, bends = widest;
 	Edge e0 = near_edge(-1.0 + min(outer, 0.0), ROW(15u).xyz), e1 = near_edge(1.0 + max(outer, 0.0), ROW(15u).xyz);
 	float far_way = max(e0.metres.x + 1.1 * e0.metres.y, e1.metres.x + 1.1 * e1.metres.y), into = parts_for(far_way, 0.125 * bends * far_way * far_way * PER_WALL * PER_WALL, bent_ * far_way);
 	// (no ray between a place's corners may be off by more than MIDDLE_ASIDE, and nothing of the floor's texture is before the body)
-	if (max(e0.off, e1.off) >= 0.9 * size || into > 4.0 || bends * far_way * far_way >= 2.0 * size || far_way >= open_) return;
-	if (part_of == 0u) zn.at[2u * n + 1u].xy = uvec2(~0u);
+	if (!(max(e0.off, e1.off) < 0.9 * size && into <= 4.0 && bends * far_way * far_way < 2.0 * size && far_way < open_)) return;
+	if (part_of == 0u) zn.at[2u * n + 1u].x = ~0u;
 	bool begins = (code >> 4 & 7u) != (uint(rays[ZONE_RAY * (3u * (uint(ZONE_BINS) * eye_ + ZONE_BIN(code)) + 1u) + 2u].w) & 7u) && (zn.at[2u * n + 1u].w & 0xffffu) == 0u;
 	// An eye in the body sees nothing past where its rays come out. That is once the straight line, less s^2 / 2R, is as long as the body is wide, R what bends the space the most; where that is more, who knows
 	float bent = g_prof2.w > 0.0 ? 1e9 : 1.0 / min(g_prof.y, g_prof2.z), room_ = 1.0 - 4.0 * bent * zone_reach(body_), gone_by = inside && room_ > 0.0 ? (1.0 - sqrt(room_)) / bent : 1e9;
 	is_core = (code & ZONE_CORE) != 0u;
 	core_ = zone_core_of(eye_, ZONE_BIN(code));
-	vec2 of_strip = is_core ? vec2(0.0, float(WALL_ACROSS)) : of_span.x + of_span.y * vec2(-1.0, 1.0);
+	vec2 of_strip = is_core ? vec2(0.0, float(WALL_ACROSS)) : columns_of(vec2(-1.0, 1.0));
 	// (from the earliest beginning of any of its rays to the latest end, and what a pixel shows past that)
 	vec2 piece = vec2(min(lo.x - abs(lo.y), lo.x - abs(lo.y) + lo.z), last_end);
 	from_to_ = clamp(vec2(piece.x / (piece.x < 0.0 ? min(e0.metres.y, e1.metres.y) : max(e0.metres.y, e1.metres.y)), piece.y / (piece.y > 0.0 ? min(e0.metres.y, e1.metres.y) : max(e0.metres.y, e1.metres.y))) + vec2(-0.01, 0.01), -1.1, 1.1);
@@ -1333,7 +1358,10 @@ void main() {
 			apart = min(min(dot(past_by, next0), dot(past_by, next1)), min(dot(past_by, first_), dot(past_by, next_))) > size_;
 		}
 #endif
-		bool seen = open_now && !apart;
+		bool seen = open_now && !apart, by_quarters = seen && whole_ && !is_middle && cube;
+		uint parts_in = whole_ ? uint(is_middle ? of_both : into) : 4u;
+		// (the cells of its own body leave out what a middle shows: so none that has no room)
+		if (seen && !by_quarters && !middle_add(is_middle ? (cube ? 1u : 0u) : (cube ? 2u : 3u), n, s_ - step_, is_middle ? face : 0.0, parts_in, whole_ ? parts_in : 1u)) is_middle = false;
 		if (seen && whole_) {
 			// The wall of it: where all have come into the body, or from within where they have gone out of it. (A middle's a hair before: the nearest is kept.
 			// From within a place with an edge tells nothing of when: on this part of the way or on a later one)
@@ -1343,15 +1371,13 @@ void main() {
 				if (is_core) atomicMax(WALL_CORE(eye_, core_.w, WALL_ROUND_AT(s_ - 1.0)), word);
 				else for (float l = ceil(of_strip.x - 1e-3); l + 1.0 <= of_strip.y + 1e-3; l++) atomicMax(WALL(s_ - 1.0, l), word);
 			}
-			if (!is_middle && cube) {
+			if (by_quarters) {
 				// (again from where it begins, whose two rays are still those before. Not of a ball: that has one edge, its program is shorter, and the headset was longer at the quarters than at all those pixels)
 				step_ = 0.25;
 				s_ -= 0.75;
 				continue;
 			}
 		}
-		uint parts_in = whole_ ? uint(is_middle ? of_both : into) : 4u;
-		if (seen) middle_add(is_middle ? (cube ? 1u : 0u) : (cube ? 2u : 3u), n, s_ - step_, is_middle ? face : 0.0, parts_in, whole_ ? parts_in : 1u);
 		before = all_;
 		faces = face;
 		parts_before = round_parts;
@@ -1412,9 +1438,9 @@ vec2 edge_within(Edge e, vec2 at) {
 void main() {
 	uint n = 64u * LIST_GROUP + gl_LocalInvocationIndex;
 	// (not of those that ZONE_PLACES has seen to)
-	if (fovp.pic.w == CELLS || n >= min(zn.list[3], uint(fovp.room.z)) || (zn.at[2u * n].x >> 9 & 1u) == 0u && zn.at[2u * n + 1u].x == ~0u || !stretch_get(n)) return;
+	if (fovp.pic.w == CELLS || n >= min(zn.list[3], uint(fovp.room.z)) || (zn.at[2u * n].x >> 9 & 1u) == 0u && BY_PLACES(n) || !stretch_get(n)) return;
 	float inner = 0.95 * zone_size(body_), quarter = 0.25 * float(WALL_ROUND);
-	vec2 all_ = of_span.x + vec2(-1.0, 1.0) * of_span.y;
+	vec2 all_ = columns_of(vec2(-1.0, 1.0));
 	float gone_by = 1e9;
 	if (inside) {
 		// An eye in the body: its rays are in it from there on, and see nothing past where they come out. That is once the straight line, less s^2 / 2R, is as long as the body is wide, R what bends the
@@ -1446,7 +1472,7 @@ void main() {
 	float part_ = 1.0 / of_span.y, far = q.round_ / PER_WALL;
 	LOOP for (uint i = 0u; i < strips; i++) {
 		if (!strip_get(first_turn + float(i))) continue;
-		vec2 of_strip = of_span.x + of_span.y * vec2(max(x - hx, -1.0), min(x + hx, 1.0));
+		vec2 of_strip = columns_of(vec2(max(x - hx, -1.0), min(x + hx, 1.0)));
 		LOOP for (int j = 0; j < int(WALL_ACROSS); j++) {
 			if (float(j) < of_strip.x - 1e-3 || float(j + 1) > of_strip.y + 1e-3) continue;
 			Edge e0 = edge_get(clamp((float(j) - of_span.x) * part_, -1.0, 1.0), part_, ROW(15u)), e1 = edge_get(clamp((float(j + 1) - of_span.x) * part_, -1.0, 1.0), part_, ROW(15u));
@@ -1504,10 +1530,10 @@ void main() {
 		// each other to have the very same: zone_cell_ends)
 		float long_ = 2.0 * wide * sc.x / FOV_PIXEL;
 		// (A later turn of a body next to the eye is a ring about the same all round, as all ways round the throat come back to there: finer places find nothing to leave out)
-		power = uint(clamp(ceil(max((code & ZONE_LATER) != 0u ? 0.0 : 0.5 * log2(max(long_ * max(broad, 1.0) / ZONE_CELL_PX, 1.0)), log2(max(long_ * sc.x * abs(sc.y) * wide * wide / FOV_PIXEL / (2.7 * ZONE_CELL_PX), 1.0)) / 3.0)), ceil(log2(max(2.5 * wide, 1.0))), 6.0));
+		power = uint(clamp(ceil(max((code & ZONE_LATER) != 0u ? 0.0 : 0.5 * log2(max(long_ * max(broad, 1.0) / ZONE_CELL_PX, 1.0)), log2(max(long_ * sc.x * abs(sc.y) * wide * wide / FOV_PIXEL / (2.7 * ZONE_CELL_PX), 1.0)) / 3.0)), ceil(log2(max(2.5 * wide, 1.0))), float(MOST_POWER)));
 		low = uint(clamp(floor(2048.0 * (1.0 - wide / q.round_)), 0.0, 2016.0));
 		// (all its places may be the middles' and the edges': ZONE_WALLS)
-		count = !there || !spins && !alone && zn.at[2u * n + 1u].x == ~0u ? 0u : strips << power;
+		count = !there || !spins && !alone && BY_PLACES(n) ? 0u : strips << power;
 		ivec2 to = ivec2(ZONE_WAY * int(n % uint(ZONE_ROW)), n / uint(ZONE_ROW)), half_to = ivec2(ZONE_WAY_HALF * int(n % uint(ZONE_ROW)), n / uint(ZONE_ROW));
 		// about where the ways that meet the body enter it (zone_meets), whichever turn it is
 		vec3 from = a.xyz;
@@ -1551,7 +1577,7 @@ void main() {
 	// Of those only what no wall hides is asked about: in no more than ZONE_RUNS runs, as what is next to the eye hides the middle of a ring round it. (Of more than one turn that is not asked here: to go
 	// through them all takes the headset longer than ZONE_CELLS)
 	uint many = 1u << power, blocks = count == many && !alone ? min(many, 16u) : 1u, each = count / blocks, run = 1u, from = 0u, to_ = 0u;
-	vec2 a_ = of_span.x + of_span.y * (strips > 1u ? vec2(-1.0, 1.0) : xs);
+	vec2 a_ = columns_of(strips > 1u ? vec2(-1.0, 1.0) : xs);
 	LOOP for (uint i = 0u; i < blocks && count > 0u; i++) {
 		bool seen = alone;
 		vec2 r_ = round_at + other * q.round_ / PER_WALL * (vec2(low + ((4096u - 2u * low) * uvec2(i, i + 1u) + blocks / 2u) / blocks) / 2048.0 - 1.0);
@@ -1590,6 +1616,8 @@ void main() {
 		uint at = 0u;
 		LOOP for (uint m = 0u; m < ZONE_GROUP; m++) {
 			uvec4 of = group_at + m < listed_ ? cut_at[group_at + m] : uvec4(0u);
+			// (no more than ZONE_CUT lists: what is asked here goes by that, and a GPU may have got it wrong)
+			if (of.x >= uint(fovp.room.z) || of.y > MOST_STRIPS << MOST_POWER) of = uvec4(0u);
 			uint each = min(1u << (of.z & 255u), 1u << uint(findMSB(max(2u * of.y, 2u) - 1u))) - 1u;
 			at = at + each & ~each;
 			begins_at[m] = at;
@@ -1684,7 +1712,7 @@ void main() {
 			if (!apart) {
 				float first = known ? metre0.x + round_ + t_ends.x * metre1.x - metre0.y - 1.1 * metre1.y - 0.1 : soonest;
 				float last_ = metre0.x + round_ + metre0.y + 1.6 * (metre1.x + metre1.y);
-				vec2 r_ = round_at + other * (angle + vec2(-h, h)) / PER_WALL, a_ = of_span.x + of_span.y * (x + hx * part_x), open_ = vec2(1e9, -1e9);
+				vec2 r_ = round_at + other * (angle + vec2(-h, h)) / PER_WALL, a_ = columns_of(x + hx * part_x), open_ = vec2(1e9, -1e9);
 				if (other < 0.0) r_ = r_.yx;
 				LOOP for (int i = 0; i < int(WALL_ACROSS); i++) {
 					float j = float(i);

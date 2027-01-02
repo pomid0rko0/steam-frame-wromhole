@@ -58,10 +58,10 @@ float zone_face_through(vec4 record, ZoneFaceWay a, float size, bool cube, bool 
 bool zone_face_meets(vec3 a0, vec3 a1, vec3 a2, vec3 a3, vec2 metres, vec4 eye, float size, out float s, out int axis) {
 	float from = max(-1.1, -metres.x / metres.y);
 	bool first = from > -1.1;
-	// (from the beginning on, by less than the third power)
-	vec3 b0 = first ? eye.xyz : a0 + from * (a1 + 0.75 * a3 + from * a2), b1 = a1 + 0.75 * a3 + 2.0 * from * a2;
 	#define AT(s) (a0 + (s) * (a1 + (s) * (a2 + (s) * a3)))
 	#define GOES(s) (a1 + (s) * (2.0 * a2 + (s) * 3.0 * a3))
+	// (from the beginning on, by less than the third power. But where it is there by all of that: it is some hundredths of a millimetre, and a ray that is so much over a side's plane was taken for one that had come under it before)
+	vec3 b0 = first ? eye.xyz : AT(from), b1 = a1 + 0.75 * a3 + 2.0 * from * a2;
 	if (zone_face_inside(eye, size, true)) {
 		// From an eye in the cube that is the first plane its ray comes through. (It may be out of it before this part of the way begins: the part before shows that)
 		if (any(greaterThan(abs(b0), vec3(1.001 * size)))) return false;
@@ -76,7 +76,7 @@ bool zone_face_meets(vec3 a0, vec3 a1, vec3 a2, vec3 a3, vec2 metres, vec4 eye, 
 		return s <= 1.1;
 	}
 	// Else the last of the near faces' planes, if it is within the cube there
-	vec3 near = mix(vec3(1.0), vec3(-1.0), lessThan(eye.xyz, vec3(0.0))), again, to3 = geo_comes(near * b0 - size, near * b1, near * a2, again), then = clamp(from + to3, -1.1, 1.1), by = near * (a1 + then * (2.0 * a2 + then * 3.0 * a3));
+	vec3 near = mix(vec3(1.0), vec3(-1.0), lessThan(eye.xyz, vec3(0.0))), to3 = geo_comes(near * b0 - size, near * b1, near * a2), then = clamp(from + to3, -1.1, 1.1), by = near * (a1 + then * (2.0 * a2 + then * 3.0 * a3));
 	to3 = mix(to3, max(then - from - (near * (a0 + then * (a1 + then * (a2 + then * a3))) - size) / min(by, vec3(-1e-9)), first ? min(to3, vec3(0.0)) : vec3(-GEO_NEVER)), equal(then, from + to3));
 	axis = to3.x >= max(to3.y, to3.z) ? 0 : (to3.y >= to3.z ? 1 : 2);
 	s = from + to3[axis];
@@ -84,11 +84,14 @@ bool zone_face_meets(vec3 a0, vec3 a1, vec3 a2, vec3 a3, vec2 metres, vec4 eye, 
 		vec3 on = AT(s);
 		on[axis] = 0.0;
 		if (max(abs(on.x), max(abs(on.y), abs(on.z))) <= size) break;
-		// (From a little under a plane it may have gone out through that before, and comes back to it, as it bends: the eye sees that face too)
-		to3 = mix(vec3(-1.0), again, lessThan(vec3(size), near * on));
-		if (i > 0 || from + max(to3.x, max(to3.y, to3.z)) < s) return false;
+		// (From a little under a plane it may have gone out through that before, and comes back to it, as it bends: the eye sees that face too. From here on: by what it was where it began, one that is over the plane by a thousandth of a
+		// millimetre here had never gone out, for less than what the third power adds, and it was none of the cube's)
+		to3 = mix(vec3(-1.0), geo_comes(near * on - size, near * GOES(s), near * (a2 + 3.0 * s * a3)), lessThan(vec3(size), near * on));
 		axis = to3.x >= max(to3.y, to3.z) ? 0 : (to3.y >= to3.z ? 1 : 2);
-		s = from + to3[axis];
+		if (i > 0 || to3[axis] < 0.0) return false;
+		s += to3[axis];
+		// (and there by the third power too: without it that was centimetres farther on, on the next part of the way, for which the ray had come before it began)
+		for (int m = 0; m < 2; m++) s -= (near[axis] * AT(s)[axis] - size) / min(near[axis] * GOES(s)[axis], -1e-9);
 	}
 	return s >= from && s <= 1.1;
 }
@@ -143,8 +146,9 @@ vec3 zone_face_lit(vec4 n, vec4 p, vec4 d, mat4 axes, vec4 C, out float l) {
 	vec4 sun = look_sun4(l) * axes;
 	sun *= inversesqrt(max(dot(sun, sun), 1e-6));
 	float n_off = dot(n, N), sun_off = dot(sun, N), up_off = dot(up, N);
-	return inversesqrt(max(1.0 - n_off * n_off, 1e-6)) * vec3(inversesqrt(max(1.0 - sun_off * sun_off, 1e-6)) * (dot(n, sun) - n_off * sun_off), inversesqrt(max(1.0 - up_off * up_off, 1e-6)) * (dot(n, up) - n_off * up_off),
-			-inversesqrt(dot(d, d)) * dot(n, d));
+	// (cosines, all three: of a number that a GPU got wrong they were past one, and the colour below nought, black: godot/tests/zone_black_test.gd)
+	return clamp(inversesqrt(max(1.0 - n_off * n_off, 1e-6)) * vec3(inversesqrt(max(1.0 - sun_off * sun_off, 1e-6)) * (dot(n, sun) - n_off * sun_off), inversesqrt(max(1.0 - up_off * up_off, 1e-6)) * (dot(n, up) - n_off * up_off),
+			-inversesqrt(dot(d, d)) * dot(n, d)), -1.0, 1.0);
 }
 // How much of its light a cube's dark edges leave at a place of a face, on, by the half cube; dx, dy: how that goes from pixel to pixel. Mixed over a pixel, as wide across either pair of edges as it is on the face. (1.27: a
 // square's width, the mean of all ways across it, to the circle's)

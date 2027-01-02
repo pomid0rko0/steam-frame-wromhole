@@ -128,8 +128,9 @@ bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec
 	float half_ = abs(size), in_, out_, by = 0.0;
 	bool leaves = false, again = true, begins = false, last = false;
 	began = false;
-	// (a cube is looked for from the start of what is known of the way; or if the eye is in it, from where the eye or the piece is)
-	t = !ZONE_CUBE(size) ? t0 : (within ? clamp((max(m.y, 0.0) - m.x) / m.w, -1.2, 1.2) : -1.2);
+	// (a cube is looked for from the start of what is known of the way, but no sooner than from the eye: on back from there the way bends into a face that the eye is a hair over, and so the cube was taken for one that it had gone
+	// through behind it. If the eye is in it, from where the piece begins)
+	t = !ZONE_CUBE(size) ? t0 : clamp((max(within ? m.y : 0.0, 0.0) - m.x) / m.w, -1.2, 1.2);
 	// (a cube takes two or three rounds, and a way along a side of it up to some ten)
 	for (int i = 0; i < 36; i++) {
 		// (and how it bends there)
@@ -183,7 +184,7 @@ bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec
 			// (each root by the one of its two forms that takes no two like numbers from each other. Where the way bends as much as the ball is round, turns is nought, and both roots were the difference of two endless ones there: a slit a hundredth of a
 			// pixel wide right across a ball in a throat narrower than itself)
 			float off2 = r2 - half_ * half_, turns = dot(d, d) + 2.0 * dot(p, bends), g = 1.0 / turns, b = -goes * g, q = (goes * goes - off2 * turns) * g * g, root = sqrt(max(goes * goes - off2 * turns, 0.0));
-			float one = goes < 0.0 ? off2 / (root - goes) : (-goes - root) * g, two = goes < 0.0 ? (root - goes) * g : -off2 / max(goes + root, 1e-20);
+			float one = goes < 0.0 ? off2 / (root - goes) : (-goes - root) * g, two = goes < 0.0 ? (root - goes) * g : -off2 / max(goes + root, GEO_TINY20);
 			in_ = q < 0.0 ? b : one;
 			out_ = q < 0.0 ? b + 5.0 * q : two;
 			// (what the third and the fourth power of the way add to how far it is from the centre there. And those of how the way itself goes are not known past the third: they go as

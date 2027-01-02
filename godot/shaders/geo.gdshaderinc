@@ -1093,10 +1093,8 @@ vec3 geo_leaves(vec3 c0, vec3 c1, vec3 c2) {
 	vec3 is = mix(vec3(1.0), vec3(-1.0), lessThan(c0, vec3(0.0))), D_ = c1 * c1 - 4.0 * c2 * c0, by = sqrt(max(D_, 0.0)) - is * c1;
 	return mix(vec3(GEO_NEVER), min(2.0 * abs(c0) / max(by, vec3(1e-9)), vec3(GEO_NEVER)), greaterThan(min(D_, by), vec3(0.0)));
 }
-// When it comes from above nought to under it: -1 if it begins under it, GEO_NEVER if it does not come. again: and when one that begins under it, leaves it and comes back does; -1: none of that
-vec3 geo_comes(vec3 c0, vec3 c1, vec3 c2, out vec3 again) {
-	vec3 D_ = c1 * c1 - 4.0 * c2 * c0, root = sqrt(max(D_, 0.0)), by = root - c1;
-	bvec3 under = lessThan(c0, vec3(0.0));
-	again = mix(vec3(-1.0), (c1 + root) / max(-2.0 * c2, vec3(1e-9)), lessThan(max(max(c0, c2), -min(D_, c1)), vec3(0.0)));
-	return mix(mix(vec3(GEO_NEVER), min(2.0 * c0 / max(by, vec3(1e-9)), vec3(GEO_NEVER)), greaterThan(min(D_, by), vec3(0.0))), vec3(-1.0), under);
+// When it comes from above nought to under it: -1 if it begins under it, GEO_NEVER if it does not come
+vec3 geo_comes(vec3 c0, vec3 c1, vec3 c2) {
+	vec3 D_ = c1 * c1 - 4.0 * c2 * c0, by = sqrt(max(D_, 0.0)) - c1;
+	return mix(mix(vec3(GEO_NEVER), min(2.0 * c0 / max(by, vec3(1e-9)), vec3(GEO_NEVER)), greaterThan(min(D_, by), vec3(0.0))), vec3(-1.0), lessThan(c0, vec3(0.0)));
 }

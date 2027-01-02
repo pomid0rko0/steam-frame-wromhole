@@ -77,9 +77,10 @@ void vertex() {
 			mat4 axes = mat4(1.0);
 #endif
 			vec4 w = vec4(axes[0].w, axes[1].w, axes[2].w, axes[3].w), eye = (vec4(geo_eye_r(v).x * en, geo_eye_w(el, geo_eye_r(v).y)) - C) * axes;
-			ZoneFaceWay a = zone_face_way(middle, ZoneFaceRows(texelFetch(zone_ways, row, 0), texelFetch(zone_ways, row + ivec2(1, 0), 0), texelFetch(zone_ways, row + ivec2(2, 0), 0), of, texelFetch(zone_ways, row + ivec2(5, 0), 0),
+			ZoneFaceRows rows = ZoneFaceRows(texelFetch(zone_ways, row, 0), texelFetch(zone_ways, row + ivec2(1, 0), 0), texelFetch(zone_ways, row + ivec2(2, 0), 0), of, texelFetch(zone_ways, row + ivec2(5, 0), 0),
 					texelFetch(zone_ways, row + ivec2(6, 0), 0), texelFetch(zone_halves, half_row, 0), texelFetch(zone_halves, half_row + ivec2(1, 0), 0), texelFetch(zone_halves, half_row + ivec2(2, 0), 0),
-					texelFetch(zone_halves, half_row + ivec2(3, 0), 0), texelFetch(zone_halves, half_row + ivec2(4, 0), 0), texelFetch(zone_halves, half_row + ivec2(5, 0), 0)), chi, round_, axes, en, t, side);
+					texelFetch(zone_halves, half_row + ivec2(3, 0), 0), texelFetch(zone_halves, half_row + ivec2(4, 0), 0), texelFetch(zone_halves, half_row + ivec2(5, 0), 0));
+			ZoneFaceWay a = zone_face_way(middle, rows, chi, round_, axes, en, t, side);
 #ifdef ZONE_EDGES
 			v_a0 = a.a0;
 			v_a1 = a.a1;
@@ -125,6 +126,9 @@ void vertex() {
 			v_low = low * zone_body[i + 1].yzw;
 			v_high = high * zone_body[i + 1].yzw;
 #endif
+			// (a number a GPU got wrong is in all four corners, and there is no place then: its colour was none, black. As zone_bodies.gdshaderinc has it)
+			vec4 all_ = abs(rows.w0) + abs(rows.w1) + abs(rows.w2) + abs(rows.w3) + abs(rows.w5) + abs(rows.w6) + abs(rows.h0) + abs(rows.h1) + abs(rows.h2) + abs(rows.h3) + abs(rows.h4) + abs(rows.h5);
+			if ((floatBitsToUint(all_.x + all_.y + all_.z + all_.w) & 0x7fffffffu) > floatBitsToUint(ZONE_SOUND)) POSITION = vec4(2.0, 2.0, 0.0, 1.0);
 		}
 	}
 }

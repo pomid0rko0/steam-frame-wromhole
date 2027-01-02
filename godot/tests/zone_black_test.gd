@@ -7,6 +7,7 @@ extends SceneTree
 
 const U := preload("res://tests/util.gd")
 const Ways := preload("res://tests/zone_ways_test.gd")
+const Curved := preload("res://tests/curved_check.gd")
 const LIMIT := 240000           # ms
 const TIMES := 6                # pictures of each kind from each head, other texels spoiled in each
 const BLACK := 10               # of 255: the scene's darkest colours, a cube's edge in the shade, are far over it
@@ -17,7 +18,11 @@ const KINDS := {"ways' places not numbers": ["_near_ways", 7, NAN, null], "ways'
 		"ways absurd": ["_near_ways", 7, 1e30, null], "their lengths absurd": ["_near_ways", 7, null, 1e25], "their lengths below nought": ["_near_ways", 7, null, -1.0],
 		"what the pixels read not numbers": ["_ways", 11, NAN, NAN], "what they read absurd": ["_ways", 11, 1e30, null],
 		"slopes not numbers": ["_halves", 11, NAN, NAN], "slopes absurd": ["_halves", 11, null, 6e4],
-		"which cells not numbers": ["_cells", 5, NAN, NAN], "which cells absurd": ["_cells", 5, 1e6, null]}
+		"which cells not numbers": ["_cells", 5, NAN, NAN], "which cells absurd": ["_cells", 5, 1e6, null],
+		"which places not numbers": ["_middles", 5, NAN, NAN], "which places absurd": ["_middles", 5, 1e6, null],
+		"which stretches are near absurd": ["_zone_held", 3, 1e30, 1e30], "which places to ask about absurd": ["_zone_cut", 3, null, 1e30], "whose places to ask about absurd": ["_zone_cut", 3, 1e30, null]}
+# the buffers of those: after what of Foveation's they are spoiled, and how many vectors at their beginning are not, by which the next pass is dispatched
+const BUFFERS := {"_near_ways": ["ways", 0], "_zone_held": ["ways", 2], "_zone_cut": ["cut", 1]}
 const SPOIL := """
 #version 450
 layout(local_size_x = 64) in;
@@ -45,7 +50,7 @@ void main() {
 	uint i = gl_WorkGroupID.y * 65536u + gl_GlobalInvocationID.x;
 	uint h = i * 73856093u ^ uint(p.seed.x) * 2654435761u;
 	h ^= h >> 13; h *= 1274126177u; h ^= h >> 16;
-	if (i >= uint(v.length()) || h % uint(p.what.x) != 0u) return;
+	if (i < uint(p.seed.y) || i >= uint(v.length()) || h % uint(p.what.x) != 0u) return;
 	if (p.what.y != 0) v[i].xy = p.value.xy;
 	if (p.what.z != 0) v[i].zw = p.value.zw;
 }
@@ -64,11 +69,11 @@ class Spoil extends RefCounted:
 		foveation = of
 
 	func run(done: String) -> void:
-		if kind.is_empty() or (kind[0] == "_near_ways") != (done == "ways"):
+		if kind.is_empty() or done != (BUFFERS[kind[0]][0] if BUFFERS.has(kind[0]) else "cells"):
 			return
 		var rd := RenderingServer.get_rendering_device()
 		var what: RID = foveation.get(kind[0])
-		var buffer: bool = kind[0] == "_near_ways"
+		var buffer := BUFFERS.has(kind[0])
 		var groups := Vector2i(1024, ceili(float(Foveation.LAYOUT.ZONE_WAYS_ROWS) * int(Foveation.LAYOUT.WAY_ROOM) / 65536.0))
 		if not buffer:
 			var f := rd.texture_get_format(what)
@@ -85,7 +90,7 @@ class Spoil extends RefCounted:
 		var a: float = put.call(kind[2])
 		var b: float = put.call(kind[3])
 		var push := PackedFloat32Array([a, a, b, b]).to_byte_array()
-		push.append_array(PackedInt32Array([kind[1], int(kind[2] != null), int(kind[3] != null), 0, seed_, 0, 0, 0]).to_byte_array())
+		push.append_array(PackedInt32Array([kind[1], int(kind[2] != null), int(kind[3] != null), 0, seed_, BUFFERS[kind[0]][1] if buffer else 0, 0, 0]).to_byte_array())
 		var cl := rd.compute_list_begin()
 		rd.compute_list_bind_compute_pipeline(cl, _pipes[kind[0]])
 		rd.compute_list_bind_uniform_set(cl, UniformSetCacheRD.get_cache(_shaders[kind[0]], 0, [u]), 0)
@@ -146,6 +151,14 @@ func _process(_delta: float) -> bool:
 			_verdict()
 			return true
 		Ways.put_head(main, step / each)
+	if step % each == 1:
+		# a cube and a ball in the hand, drawn by their places without a search
+		var hp: Array = main._head_pose
+		var near := []
+		for at: Vector3 in [Vector3(-0.12, 0.0, -0.4), Vector3(0.15, 0.0, -0.4)]:
+			var p: Array = Curved._walk(main.space, hp, hmd.head.basis * at)
+			near.append([p[0], p[1], 0.1])
+		Ways.put_bodies(main, near)
 	var k := step % each - 4
 	spoil.kind = [] if k < 0 else KINDS.values()[k / TIMES]
 	spoil.seed_ = step

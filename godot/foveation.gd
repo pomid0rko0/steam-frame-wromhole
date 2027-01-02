@@ -55,8 +55,9 @@ var shows := Shows.PICTURE
 var probe_room := 28000
 ## The room for the stretches of the bodies' ways (for the tests: less)
 var way_room := int(LAYOUT.WAY_ROOM)
-var worked_out := Callable()        # tests: called on the render thread when the bodies' ways are worked out ("ways"), and when what the drawing reads of them is ("cells")
+var worked_out := Callable()        # tests: called on the render thread when the bodies' ways are worked out ("ways"), when it is known which places of theirs to ask about ("cut"), and when what the drawing reads of them is ("cells")
 var gravity := false                # the gravity view's floor (foveation.gdshaderinc's GRAVITY)
+var lines := false                  # and its field lines over that (FieldLines): one may be before a body
 var sample_mats: Array[ShaderMaterial] = []   # the ones that read the texture (fov_sample.gdshaderinc)
 var eyes: SpaceEyes                 # its rows are this frame's: it runs before this
 var xr: XRInterface                 # the picture's size; on the desktop (none) target's
@@ -105,7 +106,7 @@ var _tell := false                  # the log's line at the next frame
 var _centre: Array[Vector2] = [Vector2.ZERO, Vector2.ZERO]   # each eye's g before rounding (render thread)
 var _cut: RID                       # the tiles by what is to be done with them (foveation.gdshaderinc's Tiles)
 var _behind: RID                    # that and what is behind a body next to the eye (its ZoneBehind), as worked out
-var _behind_in: RID                 # and as SORT and NEAR take it
+var _behind_in: RID                 # and as SORT, NEAR and LINE_TILES take it
 var _behind_old := true             # it has more than what the lenses hide, or not that
 var _hidden: RID                    # what the lenses never show (foveation.gdshaderinc's Hidden)
 var _frames: Array[PackedVector2Array] = []   # each eye's picture: its corners' rays, a metre ahead (picture_moved)
@@ -522,14 +523,14 @@ func _compile(kind: String, defs: String) -> bool:
 	return true
 
 
-## How many stretches of ways and cells, and places without cells in one list, the bodies had at the most: what has no room is not drawn, whichever that is, and each eye and frame may lose another. In the menu's throats all have
+## How many stretches of ways and cells the bodies had at the most: what has no room is not drawn (but a place without cells: then cells show it), whichever that is, and each eye and frame may lose another. In the menu's throats all have
 ## room (ref/test_bodies.py); if ever one has not, the log says so, once.
 func _room_told(bytes: PackedByteArray) -> void:
 	var most := bytes.to_int32_array()
-	if _room_said or most.size() < 7 or most[0] <= way_room and most[1] <= int(LAYOUT.CELL_ROOM) / 2 and most[6] <= int(LAYOUT.MIDDLE_ROOM):
+	if _room_said or most.size() < 2 or most[0] <= way_room and most[1] <= int(LAYOUT.CELL_ROOM) / 2:
 		return
 	_room_said = true
-	Journal.line("bodies in the zone: no room for all, parts of them are not drawn: %d stretches of %d, %d cells of %d, %d places of %d" % [most[0], way_room, most[1], int(LAYOUT.CELL_ROOM) / 2, most[6], int(LAYOUT.MIDDLE_ROOM)])
+	Journal.line("bodies in the zone: no room for all, parts of them are not drawn: %d stretches of %d, %d cells of %d" % [most[0], way_room, most[1], int(LAYOUT.CELL_ROOM) / 2])
 
 
 ## The draw commands of the meshes of each list of cells and of middles (Renderer.ZONE_SHADERS), whose instances ZONE_CELLS and ZONE_PLACES count.
@@ -604,7 +605,7 @@ func uniform_set(kind: String, shader: RID) -> RID:
 				u.add_id(_fills)
 			9:
 				u.uniform_type = RenderingDevice.UNIFORM_TYPE_UNIFORM_BUFFER
-				u.add_id(_behind_in if kind in ["sort", "near"] else _hidden)
+				u.add_id(_behind_in if kind in ["sort", "near", "line_tiles"] else _hidden)
 			10 when not kind.begins_with("zone_"):
 				u.uniform_type = RenderingDevice.UNIFORM_TYPE_IMAGE if kind == "windows" else RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE
 				if kind != "windows":
@@ -715,9 +716,9 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	p.append_array(w1)
 	p.append_array([pic.x, pic.y, 1.0 if show else 0.0, float(shows)])
 	p.append_array([_tiles, probe_room, way_room, _stamp])
-	# (with a body so near that most of a tile may be behind it. A field line may be before it: then all is worked out)
-	var hides := not gravity and bodies > 0 and not _cells_cmd.is_empty() and range(2).any(func(v: int) -> bool: return _by_eye(eyes.rows.slice(20 * v, 20 * v + 20), at_zone, rows[12 * v + 11]))
-	p.append_array([rows[11], rows[23], 1.0 if hides else 0.0, 0.0])
+	# (with a body so near that most of a tile may be behind it. A field line may be before it: where not, zone_hides knows by the last)
+	var hides := bodies > 0 and not _cells_cmd.is_empty() and range(2).any(func(v: int) -> bool: return _by_eye(eyes.rows.slice(20 * v, 20 * v + 20), at_zone, rows[12 * v + 11]))
+	p.append_array([rows[11], rows[23], 1.0 if hides else 0.0, 1.0 if lines else 0.0])
 	var bytes := p.to_byte_array()
 	_rd.buffer_update(_ubo, 0, bytes.size(), bytes)
 	# the shader's lists: no groups, no tiles
@@ -755,13 +756,15 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		_zone_pass("zone_places_balls", Vector3i.ZERO, _zone_held, 16)
 		_zone_pass("zone_walls")
 		_zone_pass("zone_cut")
+		if worked_out.is_valid():
+			worked_out.call("cut")
 		_zone_pass("zone_cells", Vector3i.ZERO, _zone_cut)
 		if worked_out.is_valid():
 			worked_out.call("cells")
 		_room_asked -= 1
 		if _room_asked <= 0:
 			_room_asked = ROOM_ASKED
-			_rd.buffer_get_data_async(_cells_n, _room_told, 24, 28)
+			_rd.buffer_get_data_async(_cells_n, _room_told, 24, 8)
 	# What is behind a body next to the eye is not worked out below
 	if hides:
 		_rd.buffer_clear(_behind, 0, 2 * HIDDEN_SIDE * HIDDEN_SIDE / 8)
