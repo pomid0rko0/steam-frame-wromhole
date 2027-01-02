@@ -26,7 +26,7 @@ varying vec4 v_a1;
 varying vec4 v_a2;
 varying vec4 v_a3;
 varying flat vec3 v_of;     // zone_here's piece
-varying vec2 v_metres;
+varying vec3 v_metres;
 varying flat vec4 v_eye;    // the eye from its centre, by its axes
 varying flat int v_row;     // whose row in zone_body, and how many pieces of the way on (zone_bodies.gdshaderinc)
 varying flat float v_piece;

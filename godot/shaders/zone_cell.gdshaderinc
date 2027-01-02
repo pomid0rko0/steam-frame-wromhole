@@ -104,7 +104,8 @@ const float ZONE_BEHIND = 1.2e-5;   // a metre: two steps of a depth of 24 bits 
 float zone_near(float way, float pixel) { return clamp(0.1 * pixel * min(way, g_prof.x), 2e-6, ZONE_ON); }
 // Whether a point on the way next to a body is on this piece: 0; or how much farther on, by d's measure, the piece begins; or below 0. p from the body's centre, that c off w's axis (w by the
 // body's axes) and up along it. piece: the side of w a fillet or a flat universe is on, 0 of the cylinder; 1 in the zone's outer circle, -1 out of it, 0 of the cylinder; and in a flat
-// universe -1 for what goes there, 1 for what comes from there, 0 past the zone.
+// universe -1 for what goes there, 1 for what comes from there, 0 past the zone. So of a fillet whose rays go over a crease: what is known of their way goes on past that as the throat bends on this side of it, and that is back: some way on it was on the piece again,
+// by place, and a ball was shown there, a centimetre off its ray
 // By the point itself: how far on the way each piece ends goes as no parabola of the rays does. Two pieces have that point by two sets of numbers, a little apart. So past where they meet each is asked for
 // some more, and a ray that goes into the body deeper than the two are apart is on the one or on the other as long as that is no more than what they are asked for (docs/geometry.md, «Стыки участков»;
 // ref/test_bodies.py measures it). It goes as how far apart two pixels' rays are there, wide, and not as how far on the way they are
@@ -476,9 +477,10 @@ vec3 zone_colour(vec3 own, float size, vec4 p, vec4 d, vec4 c, float high, vec4 
 		sun *= inversesqrt(max(dot(sun, sun), 1e-6));
 		look_ambient(l, horizon, zenith);
 	}
-	float n_off = dot(n, N), sun_off = dot(sun, N), up_off = dot(up, N), per = inversesqrt(max(1.0 - n_off * n_off, 1e-6));
+	// (How a way goes is along the space but for what its powers are off. Many turns round a throat narrower than the ball that is a twentieth, and by as much of n off it a ball's rim was seven of 255 darker. A cube is flat, and its rim as wide as a face)
+	float n_off = dot(n, N), sun_off = dot(sun, N), up_off = dot(up, N), per = inversesqrt(max(1.0 - n_off * n_off, 1e-6)), d_off = ZONE_CUBE(size) ? 0.0 : n_off * dot(d, N);
 	return dark * look_lit(own * horizon, own * zenith, own, per * inversesqrt(max(1.0 - sun_off * sun_off, 1e-6)) * (dot(n, sun) - n_off * sun_off),
-			per * inversesqrt(max(1.0 - up_off * up_off, 1e-6)) * (dot(n, up) - n_off * up_off), -per * inversesqrt(dot(d, d)) * dot(n, d));
+			per * inversesqrt(max(1.0 - up_off * up_off, 1e-6)) * (dot(n, up) - n_off * up_off), -per * inversesqrt(dot(d, d)) * (dot(n, d) - d_off));
 }
 uniform float view_far = 4000.0;   // m, Main.FAR
 // Multiply (clip.x, clip.y, 1) by this matrix for the ray from the eye in camera space.
