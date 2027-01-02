@@ -280,14 +280,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        seeds: ['8', '9', '10', '18', '19', '20', '28', '30']
+        seeds: ['faults.py 0/8', 'faults.py 1/8', 'faults.py 2/8', 'faults.py 3/8', 'faults.py 4/8', 'faults.py 5/8', 'faults.py 6/8', 'faults.py 7/8', 'along.py 34 1 400 in', 'along.py 34 10 400 in', 'along.py 34 8 400 in', 'along.py 34 6 400 in', 'along.py 34 0 400 in', 'along.py cells 1 400 in', 'along.py cells 10 400 in', 'along.py cells 8 400 in', 'along.py cells 6 400 in', 'along.py cells 0 400 in']
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/environment
       - uses: ./.github/actions/shaders
         with:
           programs: ref
-      - run: python3 ref/seed_all.py ${{ matrix.seeds }}
+      - run: python3 ref/${{ matrix.seeds }}
 
   ref:
     name: Точность шейдеров и гравитации
