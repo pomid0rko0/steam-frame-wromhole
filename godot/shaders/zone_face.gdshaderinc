@@ -67,12 +67,15 @@ bool zone_face_meets(vec3 a0, vec3 a1, vec3 a2, vec3 a3, vec2 metres, vec4 eye, 
 		if (any(greaterThan(abs(b0), vec3(1.001 * size)))) return false;
 		// (in it, by however little: from over a plane one that goes in would be taken for one that comes out)
 		vec3 to3 = min(geo_leaves(min(b0 - size, -1e-6 * size), b1, a2), geo_leaves(min(-b0 - size, -1e-6 * size), -b1, -a2));
-		axis = to3.x <= min(to3.y, to3.z) ? 0 : (to3.y <= to3.z ? 1 : 2);
-		s = from + min(to3.x, min(to3.y, to3.z));
-		// (past what is known of the way by as much again: a later part's, and what these numbers go to there is no place)
-		if (s > 2.2) return false;
-		float at = AT(s)[axis];
-		s = max(s - (at - (at < 0.0 ? -size : size)) / GOES(s)[axis], from);
+		// (each by all of its powers before the first of them is taken: a ray that goes along one side and out by the next next to their edge comes to both at once, and by the third power alone the one is centimetres sooner)
+		vec3 s3 = from + to3;
+		for (int m = 0; m < 3; m++) {
+			vec3 at = AT(s3);
+			s3 = mix(s3, max(s3 - (at - mix(vec3(size), vec3(-size), lessThan(at, vec3(0.0)))) / GOES(s3), vec3(from)), lessThan(s3, vec3(2.2)));
+		}
+		axis = s3.x <= min(s3.y, s3.z) ? 0 : (s3.y <= s3.z ? 1 : 2);
+		s = s3[axis];
+		// (past what is known of the way by as much again it is a later part's, and what these numbers go to there is no place)
 		return s <= 1.1;
 	}
 	// Else the last of the near faces' planes, if it is within the cube there

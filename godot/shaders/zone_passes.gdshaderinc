@@ -260,6 +260,8 @@ vec2 zone_window_round(ZoneBody q, vec2 window, float tilt, uint by_) {
 #endif
 // How far from a span's ends, by its width, its first and last ray are: where a span ends rays may part, to another piece of the way, and a ray that float32 has past there is of the next span. (So the last
 // of some that go by the zone went into it, and all three were taken for ones that do: a cube seen past the throat had a gap of a span)
+// Off the outward direction, the ray that winds for ever
+float zone_winding(uint v) { return EYE_ENDS(0, v).z; }
 vec2 zone_hair(vec2 span) { return vec2(0.0, 1.0) + vec2(1.0, -1.0) * clamp(2e-6 / max(span.y - span.x, 1e-9), 2e-4, 0.25); }
 // The ray chi off the radial direction, of a span between from and to: none nearer to the one that winds for ever than its images are wide
 ZonePath zone_launch(uint v, float chi, vec2 span) {
@@ -758,6 +760,11 @@ void main() {
 	if (k == z.first && (k == 0 || k == 4)) latest = -ZONE_STRAIGHT;
 	// (of its end which side of w it is on, and twice that if the ray starts there and leaves for good; the cylinder has none, and there it is the least it has turned on the turn that is its nought: ZONE_CELLS)
 	ways[at + 3u] = vec4(came, latest, k == 2 ? soonest_ : (k < 2 ? z.side : z.away) * (k == 4 && z.first == 4 ? 2.0 : 1.0), through ? 0.0 : short_);
+	// (Of zone_core's stretch the ray that winds for ever may be between two of the three: an eye a hair past the cylinder's end. They come to the piece's end soon, and those next to that one go on to any place of it. So the middle one has no end)
+	if ((code & ZONE_CORE) != 0u && j == 1u) {
+		vec2 side = zone_stretch_chi(v, code, vec2(-1.0, 1.0));
+		if (zone_winding(v) > side.x && zone_winding(v) < side.y) lens.y = 6e4;
+	}
 	ways[at + 4u] = vec4(lens.xy, passes, winds);
 }
 
