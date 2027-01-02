@@ -48,7 +48,7 @@ ZonePath zone_path(float el, vec3 eye, bool in_, float ca, float sa, float b, fl
 	if (!in_) return z;
 	z.cyl = geo_exit_cyl(b, sigma);
 	if (le >= L) {
-		vec3 to = geo_to_zone(eye, b, gap);
+		vec3 to = geo_to_zone(le, eye, b, gap);
 		z.first = 0;
 		z.eye.y = z.g.xL;
 		z.to1 = to.x;

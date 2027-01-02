@@ -46,6 +46,7 @@ layout(set = 0, binding = 2, std140) uniform Params {
 	vec4 warp1[2];      // each eye's r0 (pixels), m (per pixel), the texels across and down
 	vec4 pic;           // the picture's pixels across and down, show, what else the tests ask for (foveation.gd's Shows)
 	vec4 room;          // tiles of 8 x 8 texels the buffers have room for, foveation.gd's probe_room, stretches of the bodies' ways; the frame's stamp, for their cells
+	vec4 open;          // how far from each eye (x, y) on the way is sure to be free of all that the floor's texture shows (foveation.gd's _open)
 } fovp;
 #ifdef ENDS
 layout(set = 0, binding = 3, std430) buffer Ends {
@@ -469,7 +470,7 @@ void main() {
 				deep = true;
 			}
 #else
-			if (!(abs(e.x) >= g_prof.w && geo_floor_first(eye, e.yzw, t, ca, sa, geo_to_zone(eye, b, gap).x))) met = 0u;
+			if (!(abs(e.x) >= g_prof.w && geo_floor_first(eye, e.yzw, t, ca, sa, geo_to_zone(abs(e.x), eye, b, gap).x))) met = 0u;
 #endif
 			if (met != 2u && !told) one = false;
 			if (met == 0u) {
@@ -1263,7 +1264,7 @@ void main() {
 	}
 #elif !defined(FLOOR_IN_ZONE)
 	// of the floor it asks only on its straight way to the zone: this program is short, and that is most of its speed
-	if (lensed && abs(e.x) >= g_prof.w && g_lift < g_prof2.x) through = !geo_floor_first(eye, e.yzw, t, ca, sa, geo_to_zone(eye, b, gap).x);
+	if (lensed && abs(e.x) >= g_prof.w && g_lift < g_prof2.x) through = !geo_floor_first(eye, e.yzw, t, ca, sa, geo_to_zone(abs(e.x), eye, b, gap).x);
 #endif
 	if (used) sn = lens_seen(e.x, eye, e.yzw, t, ca, sa, b, gap, sigma, through, w);
 	// a fragment shader's dFdxFine and dFdyFine: the differences within each 2 x 2 square of texels

@@ -51,6 +51,11 @@ vec4 zone_slope(uvec4 a, float most) { return most * zone_first_unit(a); }
 // A GPU rounds a corner to a 256th of a pixel, so between two spans a pixel in thousands was in neither. So a cell goes past its span by a hair more than that, past radians:
 // pixel is how wide a pixel is. What is there shows what the span's last ray does (zone_pixel's most: how far that is in halves of the span)
 float zone_past(float pixel) { return pixel * (1.5 / 256.0); }
+#ifndef PER_WALL
+// The walls' places round the eye's direction (zone_passes.gdshaderinc has them too)
+#define PER_WALL (2.0 * GEO_PI / float(WALL_ROUND))
+#define WALLS_FROM(en) normalize(cross(en, abs((en).z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)))
+#endif
 float zone_most(float past, float half_) { return 1.0 + (1.1 * past + 1e-7) / half_; }
 // A cell's record (ZONE_CELLS): its stretch, and WAY_ROOM for each turn after the stretch's first and one more, if it is all of one turn (else for none a pixel has to find which); from where to where round the eye's direction it is, of 4096 steps from one end of how far round its body may be to the other, first + 4096 (last - 1); the
 // frame's stamp; and between which of the span's rays, of 4095 steps, from + 4096 to. As shares of the two, -1..1: xy between which rays, zw from where to where round
@@ -123,7 +128,7 @@ bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec
 	began = false;
 	// (a cube is looked for from the start of what is known of the way; or if the eye is in it, from where the eye or the piece is)
 	t = !ZONE_CUBE(size) ? t0 : (within ? clamp((max(m.y, 0.0) - m.x) / m.w, -1.2, 1.2) : -1.2);
-	// (a cube takes two or three rounds and all but always no more than four; but a way that goes a tenth of a millimetre off its side for as long as it is goes on by small steps)
+	// (a cube takes two or three rounds, and a way along a side of it up to some ten)
 	for (int i = 0; i < 36; i++) {
 		// (and how it bends there)
 		vec4 bends = a2 + 3.0 * t * a3;
@@ -157,12 +162,14 @@ bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec
 			// (what is found from here on is where it comes in)
 			began = false;
 			// A cube is between two planes across each of its axes, and so along the normal of the space. It cannot be in all four sooner than it is in the last of those it is out of now; there the same
-			// is asked again. How far that is goes by its line and its bend there; and once more with the third power, less than so far on by as much as it is there, taken for coming nearer. So it is
+			// is asked again. How far that is goes by its line and its bend there; and once more with the third power, less than so far on by as much as it is there, taken for coming nearer. That goes as the cube of
+			// how far on. So a way that is not there after three rounds is asked for no more than half of its stretch at a time, and from there on again: by what it is as far as anything is known of the way, one
+			// that goes a fiftieth of a millimetre off a side took steps of a hundredth, and some were never done: a slit in the side, finer than a pixel. So it is
 			// never too far, and what is in the cube for a millimetre along a side is not gone by. (By where each side's line comes in and goes out, and how much that may be off, such were lost.)
 			// If it is in the cube from the start on, the same way: it does not go out sooner than if it went for the nearer one of two sides as fast as it goes, and bent to it
 			vec4 up_ = mix(vec4(1.0), vec4(-1.0), lessThan(p, vec4(0.0))), nears = leaves ? -abs(d) : up_ * d, turns = leaves ? abs(bends) : up_ * bends;
-			vec4 to4 = min(zone_until(off, nears, turns), vec4(1.2 - t));
-			to4 = zone_until(off, nears - abs(a3) * to4 * to4, turns);
+			vec4 far_ = vec4(i > 2 ? 0.5 : 3.0), to4 = min(min(zone_until(off, nears, turns), vec4(1.2 - t)), far_);
+			to4 = min(zone_until(off, nears - abs(a3) * to4 * to4, turns), far_);
 			if (leaves) t += min(min(to4.x, to4.y), min(to4.z, to4.w));
 			else {
 				to4 *= step(vec4(near), off);
@@ -212,7 +219,11 @@ bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec
 // than at one of its ends, nor less than the throat's: so if it has gone by the lowest of that round it, it is surely under the floor if it is so by the least r, and may be if it is by the most.
 // Turned less than once it is at the point's own angle, and has not gone by the lowest if it still falls there
 int zone_floor(float lift, float up, float across, vec2 at, uint round_, float turn) {
-	float low = length(vec2(up, across)), goes = across * at.x - up * at.y, past = turn - float(int(round_ >> 21u) - WHOLE_MOST), more = float(round_ >> 19u & 3u);
+	float past = turn - float(int(round_ >> 21u) - WHOLE_MOST), more = float(round_ >> 19u & 3u);
+	// (before the turn that bit 18 tells of it has turned by less than half: so the point is on that side, whatever the last digits of its own angle say. By them alone a body next to the eye's direction, seen along the
+	// throat, had gone almost all the way round, and was under the floor: half a disc of it was lost)
+	if ((round_ >> 18u & 1u) != 0u && past < -0.5) at.y = max(at.y, 0.0);
+	float low = length(vec2(up, across)), goes = across * at.x - up * at.y;
 	bool falls = at.y >= 0.0 ? across >= 0.0 || goes <= 0.0 : across > 0.0 && goes < 0.0, told = (round_ >> 18u & 1u) != 0u && abs(past) < 0.5;
 	// (has it gone all the way round?)
 	bool surely = told ? at.y >= 0.0 : more < 2.5 && past > more - 0.5, maybe = told ? surely : past > -0.5;
@@ -462,4 +473,17 @@ vec3 zone_colour(vec3 own, float size, vec4 p, vec4 d, vec4 c, float high, vec4 
 	float n_off = dot(n, N), sun_off = dot(sun, N), up_off = dot(up, N), per = inversesqrt(max(1.0 - n_off * n_off, 1e-6));
 	return dark * look_lit(own * horizon, own * zenith, own, per * inversesqrt(max(1.0 - sun_off * sun_off, 1e-6)) * (dot(n, sun) - n_off * sun_off),
 			per * inversesqrt(max(1.0 - up_off * up_off, 1e-6)) * (dot(n, up) - n_off * up_off), -per * inversesqrt(dot(d, d)) * dot(n, d));
+}
+uniform float view_far = 4000.0;   // m, Main.FAR
+// Multiply (clip.x, clip.y, 1) by this matrix for the ray from the eye in camera space.
+// It points to where P gives w = 1. Only P's rows x, y and w matter, whatever the depth row.
+mat3 view_rays(mat4 P) {
+	return inverse(mat3(P[0].xyw, P[1].xyw, P[2].xyw));
+}
+// A body stands at the distance travelled by the light. Beyond half the
+// far plane continue in inverse distance to keep even long paths ordered.
+float view_depth(mat4 P, vec3 eye_offset, vec3 d, float way) {
+	float lc = min(way, 0.5 * view_far);
+	vec4 c = P * vec4(eye_offset + lc * d, 1.0);
+	return c.z / c.w * (lc / max(way, 1e-6));
 }

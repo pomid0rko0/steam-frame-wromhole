@@ -65,6 +65,7 @@ var fovea := PackedFloat32Array()   # the last frame's warp, each eye: g's pixel
 var fov_tex := Texture2DArrayRD.new()
 var warp_tex := Texture2DRD.new()
 var cells_tex := Texture2DRD.new()  # the bodies' cells, for zone_bodies.gdshaderinc, and the ways they are of
+var middles_tex := Texture2DRD.new()      # and the middles of their faces (its middles_img)
 var ways_tex := Texture2DRD.new()
 var halves_tex := Texture2DRD.new()
 var line_tex := Texture2DArrayRD.new()
@@ -116,6 +117,7 @@ var _walls: RID                     # where they surely come into a body (its Zo
 var _ways: RID                      # and by those any, two textures (its ways_img, halves_img)
 var _halves: RID
 var _cells: RID                     # and what that shows (its cells_img)
+var _middles: RID                   # and the middles of the faces, by the walls (its middles_img)
 var _cells_n: RID                   # of so many cells (its ZoneCount)
 var _room_asked := 0                # frames until that is asked how many had room (_room_told)
 var _room_said := false
@@ -353,7 +355,7 @@ func _make(n: Vector2i) -> void:
 ## Everything this made on the GPU, as the app exits: nothing else frees it. It draws nothing after.
 func release() -> void:
 	enabled = false
-	for t in [fov_tex, warp_tex, line_tex, cells_tex, ways_tex, halves_tex]:
+	for t in [fov_tex, warp_tex, line_tex, cells_tex, middles_tex, ways_tex, halves_tex]:
 		t.texture_rd_rid = RID()        # each has a texture of its own (RenderingServer's) over ours
 	RenderingServer.call_on_render_thread(_free)
 
@@ -364,7 +366,7 @@ func _free() -> void:
 	_mutex.lock()
 	# a shader takes its pipelines and uniform sets with it
 	for r: RID in _shaders.values() + [_ubo, _ends, _ends_in, _tex, line_cover, _xt, _warp, _sampler, _lens, _hidden, _cut, _groups, _fills, _windows,
-			_zone, _rays, _nears, _near_ways, _walls, _ways, _halves, _cells, _cells_n]:
+			_zone, _rays, _nears, _near_ways, _walls, _ways, _halves, _cells, _middles, _cells_n]:
 		if r.is_valid():
 			_rd.free_rid(r)
 	_shaders.clear()
@@ -420,7 +422,7 @@ func _build() -> void:
 	s.repeat_u = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
 	s.repeat_v = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
 	_sampler = _rd.sampler_create(s)
-	_ubo = _rd.uniform_buffer_create(464)
+	_ubo = _rd.uniform_buffer_create(480)
 	_ends = _rd.storage_buffer_create(64)
 	_ends_in = _rd.uniform_buffer_create(64)
 	_groups = _rd.storage_buffer_create(16 * LISTS, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
@@ -444,8 +446,8 @@ func _build() -> void:
 	_zone = _rd.storage_buffer_create(ZONE_BYTES)
 	_rays = _rd.storage_buffer_create(2 * 3 * ZONE_BINS * int(LAYOUT.ZONE_RAY) * 16)
 	_nears = _rd.storage_buffer_create(16 + 32 * int(LAYOUT.WAY_ROOM), PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
-	_cells_n = _rd.storage_buffer_create(32)
-	_rd.buffer_clear(_cells_n, 0, 32)
+	_cells_n = _rd.storage_buffer_create(44)
+	_rd.buffer_clear(_cells_n, 0, 44)
 	_near_ways = _rd.storage_buffer_create(int(LAYOUT.ZONE_WAYS_ROWS) * 16 * int(LAYOUT.WAY_ROOM))
 	_walls = _rd.storage_buffer_create(WALLS_BYTES)
 	var rows := int(LAYOUT.WAY_ROOM) / int(LAYOUT.ZONE_ROW)
@@ -454,9 +456,12 @@ func _build() -> void:
 	_cells = _table(RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT, Vector2i(int(LAYOUT.CELL_ROW), int(LAYOUT.CELL_ROOM) / int(LAYOUT.CELL_ROW)))
 	# (the memory may be that of another game's cells: started again in one process, it would draw those with its frames' stamps)
 	_rd.texture_clear(_cells, Color(0.0, 0.0, 0.0, 0.0), 0, 1, 0, 1)
+	_middles = _table(RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT, Vector2i(int(LAYOUT.CELL_ROW), 3 * int(LAYOUT.MIDDLE_ROOM) / int(LAYOUT.CELL_ROW)))
+	_rd.texture_clear(_middles, Color(0.0, 0.0, 0.0, 0.0), 0, 1, 0, 1)
 	ways_tex.texture_rd_rid = _ways
 	halves_tex.texture_rd_rid = _halves
 	cells_tex.texture_rd_rid = _cells
+	middles_tex.texture_rd_rid = _middles
 
 
 ## The texture is there to be drawn over, once this effect has run in a frame (FieldLines).
@@ -511,11 +516,12 @@ func _room_told(bytes: PackedByteArray) -> void:
 	Journal.line("bodies in the zone: no room for all, parts of them are not drawn: %d stretches of %d, %d cells of %d" % [most[0], way_room, most[1], int(LAYOUT.CELL_ROOM) / 2])
 
 
-## The draw commands of the meshes of each list of cells (Renderer.ZONE_SHADERS), whose instances ZONE_CELLS counts.
+## The draw commands of the meshes of each list of cells and of middles (Renderer.ZONE_SHADERS), whose instances ZONE_CELLS and ZONE_WALLS count.
 func set_cells(cmd: Array[RID]) -> void:
 	_mutex.lock()
 	_cells_cmd = cmd
 	_sets.erase("zone_cells")
+	_sets.erase("zone_walls")
 	_mutex.unlock()
 
 
@@ -539,6 +545,8 @@ func uniform_set(kind: String, shader: RID) -> RID:
 			bindings.append(20)
 		if kind == "zone_cells":
 			bindings.append_array([13, 14, 15, 16, 17, 19, 21, 22])
+		if kind == "zone_walls":
+			bindings.append_array([17, 23, 24, 25, 26])
 	for b: int in bindings:
 		var u := RDUniform.new()
 		u.binding = b
@@ -580,12 +588,12 @@ func uniform_set(kind: String, shader: RID) -> RID:
 				if kind != "windows":
 					u.add_id(_sampler)
 				u.add_id(_windows)
-			13, 14, 15:
+			13, 14, 15, 23:
 				u.uniform_type = RenderingDevice.UNIFORM_TYPE_IMAGE
-				u.add_id({13: _ways, 14: _halves, 15: _cells}[b])
+				u.add_id({13: _ways, 14: _halves, 15: _cells, 23: _middles}[b])
 			_:
 				u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
-				u.add_id({10: _zone, 11: _rays, 12: _nears, 17: _cells_n, 18: _near_ways, 20: _walls}[b] if b < 16 or b in [17, 18, 20] else _cells_cmd[[16, 19, 21, 22].find(b)])
+				u.add_id({10: _zone, 11: _rays, 12: _nears, 17: _cells_n, 18: _near_ways, 20: _walls}[b] if b < 16 or b in [17, 18, 20] else _cells_cmd[[16, 19, 21, 22, 24, 25, 26].find(b)])
 		us.append(u)
 	_sets[kind] = _rd.uniform_set_create(us, shader, 0)
 	return _sets[kind]
@@ -683,6 +691,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	p.append_array(w1)
 	p.append_array([pic.x, pic.y, 1.0 if show else 0.0, float(shows)])
 	p.append_array([_tiles, probe_room, way_room, _stamp])
+	p.append_array([rows[11], rows[23], 0.0, 0.0])
 	var bytes := p.to_byte_array()
 	_rd.buffer_update(_ubo, 0, bytes.size(), bytes)
 	# the shader's lists: no groups, no tiles
@@ -695,6 +704,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	if bodies > 0:
 		_rd.buffer_update(_nears, 0, 16, PackedInt32Array([256, 0, 1, 0]).to_byte_array())      # (LIST_ROW groups a row, no rows)
 		_rd.buffer_clear(_cells_n, 0, 24)
+		_rd.buffer_clear(_cells_n, 32, 12)
 	_rd.texture_update(_warp, 0, rows.to_byte_array())
 	fovea = used
 	if tell:
