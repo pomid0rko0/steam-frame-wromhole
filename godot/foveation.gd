@@ -55,7 +55,7 @@ var shows := Shows.PICTURE
 var probe_room := 28000
 ## The room for the stretches of the bodies' ways (for the tests: less)
 var way_room := int(LAYOUT.WAY_ROOM)
-var worked_out := Callable()        # tests: called on the render thread when the bodies' ways are worked out ("ways"), and when what the drawing reads of them is ("cells")
+var worked_out := Callable()        # tests: called on the render thread when the bodies' ways are worked out ("ways"), when it is known which places of theirs to ask about ("cut"), and when what the drawing reads of them is ("cells")
 var gravity := false                # the gravity view's floor (foveation.gdshaderinc's GRAVITY)
 var sample_mats: Array[ShaderMaterial] = []   # the ones that read the texture (fov_sample.gdshaderinc)
 var eyes: SpaceEyes                 # its rows are this frame's: it runs before this
@@ -522,14 +522,14 @@ func _compile(kind: String, defs: String) -> bool:
 	return true
 
 
-## How many stretches of ways and cells, and places without cells in one list, the bodies had at the most: what has no room is not drawn, whichever that is, and each eye and frame may lose another. In the menu's throats all have
+## How many stretches of ways and cells the bodies had at the most: what has no room is not drawn (but a place without cells: then cells show it), whichever that is, and each eye and frame may lose another. In the menu's throats all have
 ## room (ref/test_bodies.py); if ever one has not, the log says so, once.
 func _room_told(bytes: PackedByteArray) -> void:
 	var most := bytes.to_int32_array()
-	if _room_said or most.size() < 7 or most[0] <= way_room and most[1] <= int(LAYOUT.CELL_ROOM) / 2 and most[6] <= int(LAYOUT.MIDDLE_ROOM):
+	if _room_said or most.size() < 2 or most[0] <= way_room and most[1] <= int(LAYOUT.CELL_ROOM) / 2:
 		return
 	_room_said = true
-	Journal.line("bodies in the zone: no room for all, parts of them are not drawn: %d stretches of %d, %d cells of %d, %d places of %d" % [most[0], way_room, most[1], int(LAYOUT.CELL_ROOM) / 2, most[6], int(LAYOUT.MIDDLE_ROOM)])
+	Journal.line("bodies in the zone: no room for all, parts of them are not drawn: %d stretches of %d, %d cells of %d" % [most[0], way_room, most[1], int(LAYOUT.CELL_ROOM) / 2])
 
 
 ## The draw commands of the meshes of each list of cells and of middles (Renderer.ZONE_SHADERS), whose instances ZONE_CELLS and ZONE_PLACES count.
@@ -755,6 +755,8 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		_zone_pass("zone_places_balls", Vector3i.ZERO, _zone_held, 16)
 		_zone_pass("zone_walls")
 		_zone_pass("zone_cut")
+		if worked_out.is_valid():
+			worked_out.call("cut")
 		_zone_pass("zone_cells", Vector3i.ZERO, _zone_cut)
 		if worked_out.is_valid():
 			worked_out.call("cells")

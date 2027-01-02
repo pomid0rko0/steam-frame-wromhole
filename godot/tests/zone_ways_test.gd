@@ -114,15 +114,17 @@ static func put_head(main: Main, k: int) -> void:
 	main.hold = true
 
 
-static func put_bodies(main: Main) -> void:
+## The bodies, and before the eyes those of near: [l, direction, size] each, every other one a cube as the rest are.
+static func put_bodies(main: Main, near := []) -> void:
 	var balls := PackedVector4Array()
 	var cubes := PackedVector4Array()
 	var axes := PackedVector4Array()
 	var looks: Array[PackedVector4Array] = [PackedVector4Array(), PackedVector4Array()]
-	for k in BODIES.size():
-		var l: float = BODIES[k][0]
-		var n := _direction(k)
-		looks[k % 2].append(Vector4(0.0, 0.5, 0.6, BODIES[k][1]))
+	for k in BODIES.size() + near.size():
+		var of: Array = BODIES[k] if k < BODIES.size() else near[k - BODIES.size()]
+		var l: float = of[0]
+		var n: Vector3 = _direction(k) if k < BODIES.size() else of[1]
+		looks[k % 2].append(Vector4(0.0, 0.5, 0.6, of[-1]))
 		if k % 2 == 0:
 			balls.append(main.space.embed(l, n))
 			continue
