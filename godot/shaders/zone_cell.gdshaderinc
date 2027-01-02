@@ -420,9 +420,7 @@ bool zone_pixel(vec4 t, float along, vec4 span, float most, vec4 spin, vec4 q0, 
 	}
 	t *= 1.0 / max(off, GEO_TINY20);
 	vec4 at = q0 + x * (q1 + x * q2) + vec4(0.0, 0.0, 0.0, longer), b1 = h0 + x * (h1 + x * h2), b2 = h3 + x * h4;
-	// (half floats have that to one in 2048: a piece that begins at the eye began up to a tenth of a millimetre on, and from an eye that far under a side of a cube it is in its rays had gone out before)
 	float from = at.w + h5.x + x * (h5.y + x * h5.z);
-	if (from < 1e-3 * abs(at.w)) from = 0.0;
 	vec4 a0 = at.x * en + at.y * t + (span.w * t - side) + at.z * w;
 	// (a radian of the picture round it is more of a turn the nearer to it the ray is)
 	spread = vec4(spin.x > 0.0 ? 0.0 : spin.z + 2.0 * x * spin.w, spread.y, vec2(span.w + at.y, b1.y) * sqrt(1.0 + along * along / max(off2, GEO_TINY20)));

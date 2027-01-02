@@ -214,6 +214,13 @@ ZoneBody zone_body(uint i, vec3 en) {
 // On the cylinder a body is by the eye so near for its radius, at the most. A way that has turned by phi is longer than the straight line by phi^2 / 24 of it, here a 375th, and the place next to the body is taken for no farther on
 // than 1.02 of the distance to its centre: that holds to 0.69. Less is right too, and dearer (docs/geometry.md, «Середины»)
 const float HELD_WITHIN = 0.25;
+// Whether the eye is in a body, or within a millimetre of its surface. A pixel has the way next to a body by how it goes from the middle of its part, in half floats, and so the eye itself to some hundredths of a millimetre: with that an eye that near to
+// a side was to either side of it. The first part of its ways then has the eye in the middle, and goes as far on back behind it, and that place is exact
+bool zone_round_eye(uint i, vec4 to_eye) {
+	uint row = ZONE_BODY * i;
+	float size = zone_size(i) + 1e-3;
+	return zone_cube(i) ? all(lessThan(abs(to_eye * mat4(zb.body[row + 2u], zb.body[row + 3u], zb.body[row + 4u], zb.body[row + 5u])), vec4(size))) : dot(to_eye, to_eye) < size * size;
+}
 // How much the space bends at the most anywhere, 1/m. (At a crease, h < R, that is at once)
 float zone_all_bend() { return g_prof2.w > 0.0 ? 1e9 : max(max(1.0 / g_prof.x, 1.0 / g_prof.y), 1.0 / g_prof2.z); }
 // Whether a body is so near the eye and so small for how much the space bends, by bends on the way to it, that ZONE_PLACES takes it. to_eye: the eye from its centre
@@ -496,7 +503,8 @@ void main() {
 	// this turn or that, and of the span's three rays each may be next to it at another. Such a one is asked for all along the way that is within reach by the profile
 	bool through = (k == 1 || k == 3) && !spin && q.reach * bends >= 1.0;
 	float all_ = k == 4 ? 0.0 : through ? ZONE_LONGER * goes_on * bends : min(2.0 * half_, 0.5 * GEO_PI * g_prof.y + (c + q.reach) * max(max(to.x - from.x, to.y - from.y), to.z - from.z)) * bends;
-	uint bent = uint(clamp(ceil(0.5 * each_ * all_), 1.0, ZONE_MANY));
+	// (one more of a body round the eye: of those the first goes on behind that too)
+	uint more = own && zone_round_eye(i, EYE_FROM(v, q.C)) ? 1u : 0u, bent = uint(clamp(ceil(0.5 * each_ * all_), 1.0, ZONE_MANY)) + more;
 	// (of a body next to the eye the first way to it is one stretch for all spans next to the ray that winds for ever: zone_core. So is one some way round from the eye's direction, a tenth of a radian: that decides the cost alone, by spans the
 	// picture is the same: test_bodies.py's SAME has it from nought and from a radian on)
 	bool has_core = core.w >= 0 && k == zone_ray_get(v, uint(core.z), 1u).first && zone_has_core(q, zone_size(i), EYE_FROM(v, q.C), k == 2, theta, wide + 0.1);
@@ -506,7 +514,7 @@ void main() {
 		// (the first is within half a turn: to the body's other side that is back from nought, and all the way round is a later one)
 		float first = other ? -theta : theta;
 		if (has_core && int(bin) == core.z) zone_list(zone_stretch_code(i, k, v, bin, other, false) | ZONE_CORE | (k == 2 ? ZONE_FIRST : 0u), vec3(-1.0, 1.0, first), vec3(0.0),
-				k == 2 ? uint(clamp(ceil(each_ * 0.5 * (1.02 * length(EYE_FROM(v, q.C)) + zone_window(i, q, v).y) / g_prof.x), 1.0, ZONE_MANY)) : bent, true);
+				k == 2 ? uint(clamp(ceil(each_ * 0.5 * (1.02 * length(EYE_FROM(v, q.C)) + zone_window(i, q, v).y) / g_prof.x), 1.0, ZONE_MANY)) + more : bent, true);
 		if (has_core && k == 2) {
 			// And on the cylinder one for all the turns after: each pixel finds its own, and all that goes by the ray there is straight across so few pixels, if they are asked where they have turned by the body's angle. (By spans they were
 			// some four hundred cells, most of a hundredth of a pixel, and the headset took longer for those than for all of the far bodies)
@@ -555,11 +563,11 @@ void main() {
 				// (as far as ZONE_WAYS takes the way then)
 				window = zone_window_round(q, zone_window(i, q, v), tilt, by_);
 				float round_ = (0.5 * (window.x + window.y) + (by_ == ZONE_BY_LEVEL ? 0.0 : abs(q.slack_round) * g_prof.x * (by_ == ZONE_BY_TURN ? inversesqrt(max(1.0 - tilt * tilt, 1e-4)) : 1.0))) / g_prof.x;
-				bent = uint(clamp(ceil(each_ * min(round_, 1.1 * GEO_PI)), 1.0, ZONE_MANY));
+				bent = uint(clamp(ceil(each_ * min(round_, 1.1 * GEO_PI)), 1.0, ZONE_MANY)) + more;
 				float to_it = length(EYE_FROM(v, q.C));
 				// (of a body so near all rays have a first turn by themselves, and where more than one turn may come by it the rest too, if any ray of the span has gone round that far before it is past the body along the throat)
 				bool by_it = zone_ray_get(v, bin, 1u).first == 2 && to_it < max(window.x, HELD_WITHIN * g_prof.x), others = !by_it || first + each + less <= ends.y && (!only || to_it < window.x || abs(turn2 - first) > 1.0);
-				if (by_it) zone_list(zone_stretch_code(i, k, v, bin, other, false) | by_ | ZONE_FIRST, vec3(xs, first), vec3(0.0), to_it < HELD_WITHIN * g_prof.x ? uint(clamp(ceil(each_ * 0.5 * (1.02 * to_it + zone_window(i, q, v).y) / g_prof.x), 1.0, ZONE_MANY)) : bent, by_eye);
+				if (by_it) zone_list(zone_stretch_code(i, k, v, bin, other, false) | by_ | ZONE_FIRST, vec3(xs, first), vec3(0.0), to_it < HELD_WITHIN * g_prof.x ? uint(clamp(ceil(each_ * 0.5 * (1.02 * to_it + zone_window(i, q, v).y) / g_prof.x), 1.0, ZONE_MANY)) + more : bent, by_eye);
 				if (others) zone_list(zone_stretch_code(i, k, v, bin, other, false) | by_ | (by_it ? ZONE_LATER : 0u), vec3(xs, turn2), vec3(0.0), bent, false);
 			}
 		} else if (spin) {
@@ -698,6 +706,7 @@ void main() {
 	if ((code & ZONE_FIRST) != 0u && abs(of.z) + wide > 1.5 * GEO_PI) on.y = max(on.y, goes_round);
 	if ((code & ZONE_LATER) != 0u) lens.x = goes_round;
 	on.y = max(on.y, on.x + 2e-6 * parts);
+	if (k == z.first && !spins && !through && (code & ZONE_LATER) == 0u && on.y > 0.0 && zone_round_eye(i, EYE_FROM(v, q.C))) on.x = -on.y / (2.0 * parts - 1.0);
 	// Through the way at Chebyshev's four places of the part
 	vec4 c0, c1, c2, c3;
 	vec2 turned = vec2(0.0);
